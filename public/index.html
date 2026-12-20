@@ -92,6 +92,10 @@ html[data-theme="night"]{--font-ui:"Noto Kufi Arabic","Dubai","Segoe UI","SF Ara
   grid-template-areas:"side main";height:100dvh;width:100%;
   background:var(--bg);
 }
+@media (min-width:901px){
+  #app.side-collapsed{grid-template-columns:0 minmax(0,1fr)}
+  #app.side-collapsed #side{width:0;min-width:0;overflow:hidden;visibility:hidden;border:0;box-shadow:none}
+}
 #app[hidden],#lock[hidden],#print-root[hidden]{display:none!important}
 
 /* ===== الشريط الجانبي ===== */
@@ -1296,6 +1300,7 @@ html[data-theme="night"] .stage{background:radial-gradient(1200px 600px at 50% -
         <div class="brand-mark">م</div>
         <div class="brand-txt"><b>مِذكرة</b><span>مساحة المذاكرة</span></div>
       </div>
+      <button class="icon-btn" data-act="toggle-side" title="إغلاق القائمة" aria-label="إغلاق القائمة"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <button class="icon-btn" data-act="new-book" title="كتاب جديد" aria-label="كتاب جديد" id="sideNewBook"></button>
     </div>
     <div class="side-search">
@@ -4420,7 +4425,15 @@ async function updateStorageInfo(){
 }
 /* ============ التنقل ============ */
 function closeSide(){ const s=$('#side'); if(s) s.classList.remove('open'); const sc=$('#scrim'); if(sc) sc.classList.remove('show'); }
-function openSide(){ const s=$('#side'); if(s) s.classList.add('open'); const sc=$('#scrim'); if(sc) sc.classList.add('show'); }
+function openSide(){ const s=$('#side'); if(s) s.classList.add('open'); const sc=$('#scrim'); if(sc && window.matchMedia('(max-width:900px)').matches) sc.classList.add('show'); const app=$('#app'); if(app && !window.matchMedia('(max-width:900px)').matches) app.classList.remove('side-collapsed'); }
+function toggleSide(){
+  const side=$('#side'), app=$('#app');
+  if(window.matchMedia('(max-width:900px)').matches){
+    if(side && side.classList.contains('open')) closeSide(); else openSide();
+    return;
+  }
+  if(app) app.classList.toggle('side-collapsed');
+}
 function resetSelection(){ ED.sel = []; ED.primary = null; ED.editing = null; selectedBlockId = null; editingBlockId = null; hideFmtBar(); }
 function goHome(){ VIEW = {kind:'home'}; resetSelection(); renderAll(); closeSide(); }
 function openBook(id){ const b = bookById(id); if(!b) return; VIEW = {kind:'book', id}; EXPANDED.add('b:'+id); state.settings.lastBook = id; resetSelection(); renderAll(); closeSide(); }
@@ -4905,7 +4918,8 @@ const ACTIONS = {
   'open-settings': openSettings,
   'open-review': openReview,
   'open-search': () => openSearchView(lastQuery||''),
-  'open-side': openSide,
+  'open-side': toggleSide,
+  'toggle-side': toggleSide,
   'close-side': closeSide,
   'toggle-node': (el) => {
     const k = el.dataset.node;
@@ -5517,7 +5531,8 @@ function renderTopbar(){
   })();
 
   const canSave = VIEW.kind === 'page' || VIEW.kind === 'chapter' || VIEW.kind === 'book';
-  tb.innerHTML = '<div class="brand-mini"><span class="brand-mark">م</span><span class="brand-name">مِذكرة</span></div>'
+  tb.innerHTML = '<button class="icon-btn" data-act="toggle-side" title="إظهار/إخفاء القائمة" aria-label="إظهار أو إخفاء القائمة">'+icon('menu')+'</button>'
+    + '<div class="brand-mini"><span class="brand-mark">م</span><span class="brand-name">مِذكرة</span></div>'
     + '<div class="top-nav">' + nav + '</div>'
     + crumb
     + '<div class="top-right">'
