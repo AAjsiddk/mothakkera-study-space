@@ -1649,7 +1649,7 @@ function afterChange(opts){
 /* ============ التراجع ============ */
 const Hist = { stack:[], i:-1 };
 function snapshotNow(){
-  return JSON.stringify({books:state.books, chapters:state.chapters, pages:state.pages, trash:state.trash, settings:state.settings});
+  return JSON.stringify({books:state.books, chapters:state.chapters, pages:state.pages, assets:state.assets, trash:state.trash, settings:state.settings});
 }
 function record(){
   const s = snapshotNow();
@@ -1669,7 +1669,7 @@ function flushRecord(){ if(recTimer){ clearTimeout(recTimer); recTimer = null; r
 function applySnapshot(str){
   const o = JSON.parse(str);
   state.books = o.books; state.chapters = o.chapters; state.pages = o.pages;
-  state.trash = o.trash; state.settings = o.settings;
+  state.assets = o.assets || {}; state.trash = o.trash; state.settings = o.settings;
 }
 function ensureViewValid(){
   if(VIEW.kind === 'page' && !pageById(VIEW.id)){
@@ -2057,21 +2057,29 @@ function duplicateBook(bookId){
 /* ---- النقل ---- */
 function moveChapter(chapterId, newBookId, newParentId){
   const c = chapterById(chapterId); if(!c) return false;
-  if(newParentId && chapterSubtree(chapterId).includes(newParentId)){ toast('لا يمكن نقل فصل داخل نفسه', 'err'); return false; }
-  const oldBook = c.bookId;
-  c.bookId = newBookId; c.parentId = newParentId || null;
-  c.order = nextOrder(chaptersOf(newBookId, newParentId));
-  touch(c);
+  newParentId = newParentId || null;
+  const targetBook = bookById(newBookId);
+  const targetParent = newParentId ? chapterById(newParentId) : null;
+  if(!targetBook || (newParentId && (!targetParent || targetParent.bookId !== newBookId))){ toast('الكتاب أو الفصل الهدف غير صالح', 'err'); return false; }
   const ids = chapterSubtree(chapterId);
-  state.chapters.filter(x => ids.includes(x.id)).forEach(x => x.bookId = newBookId);
-  state.pages.filter(p => ids.includes(p.chapterId)).forEach(p => p.bookId = newBookId);
+  if(newParentId && ids.includes(newParentId)){ toast('لا يمكن نقل فصل داخل نفسه أو أحد فروعه', 'err'); return false; }
+  const oldBook = c.bookId;
+  const order = nextOrder(chaptersOf(newBookId, newParentId).filter(x => x.id !== chapterId));
+  c.bookId = newBookId; c.parentId = newParentId || null;
+  c.order = order;
+  const now = Date.now();
+  state.chapters.filter(x => ids.includes(x.id)).forEach(x => { x.bookId = newBookId; x.updatedAt = now; });
+  state.pages.filter(p => ids.includes(p.chapterId)).forEach(p => { p.bookId = newBookId; p.updatedAt = now; });
   afterChange(); toast(oldBook !== newBookId ? 'تم نقل الفصل إلى كتاب آخر' : 'تم نقل الفصل', 'ok');
   return true;
 }
 function movePage(pageId, newBookId, newChapterId){
   const p = pageById(pageId); if(!p) return false;
+  const target = chapterById(newChapterId);
+  if(!bookById(newBookId) || !target || target.bookId !== newBookId){ toast('الكتاب أو الفصل الهدف غير صالح', 'err'); return false; }
+  const order = nextOrder(pagesOf(newChapterId).filter(x => x.id !== pageId));
   p.chapterId = newChapterId; p.bookId = newBookId;
-  p.order = nextOrder(pagesOf(newChapterId));
+  p.order = order;
   touch(p);
   afterChange(); toast('تم نقل الصفحة', 'ok');
   return true;
@@ -2616,7 +2624,7 @@ function nb(b){
   return b;
 }
 function blocksSorted(p){ return (p.blocks||[]).map(nb).slice().sort((a,b)=>(a.z||0)-(b.z||0)); }
-function selBlocks(){ const p = activePage(); if(!p) return []; return ED.sel.map(id=>(p.blocks||[]).find(b=>b.id===id)).filter(Boolean).map(nb); }
+function selBlocks(){ const p = activePage(); if(!p) return []; return ED.sel.map(id=>(p.blocks||[]).find(b=>b.id===id)).filter(b=>b && !b.locked).map(nb); }
 
 /* ============ رسم الصفحة ============ */
 function renderPageView(v){
@@ -2951,7 +2959,7 @@ function orderOp(op){
   touch(p); commitChange(); renderSheetOnly();
 }
 function toggleHidden(id){ const b = findBlock(id); if(!b) return; b.hidden = !b.hidden; commitChange(); renderSheetOnly(); }
-function toggleLocked(id){ const b = findBlock(id); if(!b) return; b.locked = !b.locked; if(b.locked) ED.sel = ED.sel.filter(x=>x!==id); commitChange(); renderSheetOnly(); }
+function toggleLocked(id){ const b = findBlock(id); if(!b) return; const locking = !b.locked; if(locking && ED.editing===id) stopEditing(); b.locked = locking; if(b.locked) ED.sel = ED.sel.filter(x=>x!==id); commitChange(); renderSheetOnly(); }
 
 /* إعادة رسم الورقة فقط (بدون فقدان التمرير أو التحديد) */
 function renderSheetOnly(){
@@ -3314,6 +3322,7 @@ function applyZoom(reset){
 /* ---- تحرير النص الغني ---- */
 function startEditing(id){
   const b = findBlock(id); if(!b || b.type !== 'text') return;
+  if(b.locked){ toast('العنصر مقفل — افتحه من لوحة العناصر'); return; }
   clearHighlights();
   const el = $('#sheet .blk[data-id="'+id+'"] .blk-body'); if(!el) return;
   if(ED.editing && ED.editing !== id) stopEditing();
@@ -3347,6 +3356,7 @@ function onBlockInput(e){
   const body = e.target.closest('.blk-body'); if(!body) return;
   const blk = body.closest('.blk'); if(!blk) return;
   const b = findBlock(blk.dataset.id); if(!b) return;
+  if(b.locked){ body.innerHTML = b.html || ''; return; }
   b.html = body.innerHTML;
   const need = Math.max(body.scrollHeight, body.offsetHeight);
   if(need > b.h - 2){ b.h = Math.round(need + 10); blk.style.height = b.h+'px'; updateOverlay(); }
@@ -3361,6 +3371,7 @@ function onSheetDbl(e){
   if(ED.mode !== 'edit') return;
   const blk = e.target.closest('.blk'); if(!blk) return;
   const b = findBlock(blk.dataset.id); if(!b) return;
+  if(b.locked){ e.preventDefault(); toast('العنصر مقفل — افتحه من لوحة العناصر'); return; }
   if(b.type === 'text'){ e.preventDefault(); setSel([b.id], b.id); startEditing(b.id); }
   else if(b.type === 'image'){ e.preventDefault(); imageDialog(b.id); }
   else if(b.type === 'shape'){ e.preventDefault(); openPanelProps(); }
@@ -3384,6 +3395,7 @@ function onSheetContext(e){
     if(!isSel(id)) setSel([id], id);
     e.preventDefault();
     const b = findBlock(id);
+    if(b && b.locked){ openMenu(e.clientX, e.clientY, [{label:'فتح القفل', icon:'key', fn:()=>toggleLocked(id)}]); return; }
     openMenu(e.clientX, e.clientY, [
       {label:'نسخ', icon:'copy', fn:()=>copySel()},
       {label:'لصق', icon:'page', fn:()=>pasteSel()},
@@ -3475,7 +3487,7 @@ function pasteSel(){
 }
 function dupSel(){ copySel(); pasteSel(); }
 function delSel(){
-  const ids = ED.sel.slice(); if(!ids.length) return;
+  const ids = selBlocks().map(b=>b.id); if(!ids.length) return;
   const p = activePage(); if(!p) return;
   ids.forEach(id=>{
     const i = p.blocks.findIndex(b=>b.id===id);
@@ -4211,7 +4223,7 @@ function renderSearchView(v){
     {k:'book', label:'هذا الكتاب', need:searchCtx.bookId},
     {k:'chapter', label:'هذا الفصل', need:searchCtx.chapterId},
     {k:'page', label:'هذه الصفحة', need:searchCtx.pageId}
-  ].filter(s => !s.need || s.need);
+  ].filter(s => s.k === 'all' || !!s.need);
   let html = '<div class="view-scroll"><div class="view-narrow">';
   html += '<div class="view-head"><div class="grow"><h1 class="view-title">البحث</h1>'
     + '<div class="view-sub">في العناوين ونصوص الصفحات مع تمييز الكلمة داخل الورقة</div></div></div>';
@@ -4271,23 +4283,26 @@ function searchRegexBody(re){ return re.source; }
 function runSearch(q, scope){
   const re = searchRegex(q); if(!re) return [];
   scope = scope || {kind:'all'};
+  const scopeKind = scope.kind || 'all';
   const out = [];
   let books = state.books.slice();
-  if(scope.kind === 'book' && scope.id) books = books.filter(b => b.id === scope.id);
-  else if(scope.kind === 'chapter' && scope.id){ const c = chapterById(scope.id); books = books.filter(b => b.id === (c?c.bookId:null)); }
-  else if(scope.kind === 'page' && scope.id){ const p = pageById(scope.id); books = books.filter(b => b.id === (p?p.bookId:null)); }
-  const inChapterScope = scope.kind === 'chapter' ? chapterSubtree(scope.id) : null;
+  if(scopeKind === 'book') books = books.filter(b => b.id === scope.id);
+  else if(scopeKind === 'chapter'){ const c = chapterById(scope.id); books = books.filter(b => b.id === (c?c.bookId:null)); }
+  else if(scopeKind === 'page'){ const p = pageById(scope.id); books = books.filter(b => b.id === (p?p.bookId:null)); }
+  const inChapterScope = scopeKind === 'chapter' ? chapterSubtree(scope.id) : null;
   books.forEach(b => {
     re.lastIndex = 0;
-    if(re.test(b.title)){
+    if((scopeKind === 'all' || scopeKind === 'book') && re.test(b.title)){
       out.push({kind:'book', id:b.id, path:'كتاب', titleHtml:markText(b.title, re), snippetHtml:'', count:0});
     }
     bookChaptersFlat(b.id).forEach(c => {
       if(inChapterScope && !inChapterScope.includes(c.id)) return;
-      re.lastIndex = 0;
-      if(re.test(c.title)) out.push({kind:'chapter', id:c.id, path:esc(b.title), titleHtml:markText(c.title, re), snippetHtml:'', count:0});
+      if(scopeKind !== 'page'){
+        re.lastIndex = 0;
+        if(re.test(c.title)) out.push({kind:'chapter', id:c.id, path:esc(b.title), titleHtml:markText(c.title, re), snippetHtml:'', count:0});
+      }
       pagesOf(c.id).forEach(p => {
-        if(scope.kind === 'page' && p.id !== scope.id) return;
+        if(scopeKind === 'page' && p.id !== scope.id) return;
         const plain = stripHtml((p.blocks||[]).filter(x=>x.type==='text').map(x=>x.html).join(' '));
         const pageRe = searchRegex(q);
         const pageHits = countMatches(plain, pageRe);
@@ -4434,6 +4449,7 @@ function openSearchView(q){
   const chId = p ? p.chapterId : (VIEW.kind==='chapter' ? VIEW.id : state.settings.lastChapter);
   const bId = p ? p.bookId : (VIEW.kind==='book'||VIEW.kind==='toc' ? VIEW.id : state.settings.lastBook);
   searchCtx = {bookId:bId, chapterId:chId, pageId:p?p.id:null};
+  searchScope = {kind:'all', id:null};
   lastQuery = q != null ? q : (lastQuery||'');
   VIEW = {kind:'search'};
   resetSelection(); renderAll(); closeSide();
@@ -5343,12 +5359,18 @@ else boot();
       if(t.kind === 'book'){ bookId = t.id; parentId = null; }
       else { const tch = chapterById(t.id); if(!tch) return; bookId = tch.bookId; parentId = tch.parentId || null; }
       const targetId = t.kind === 'book' ? null : t.id;
-      ch.bookId = bookId;
-      ch.parentId = parentId;
+      const subtree = chapterSubtree(srcId);
+      const parent = parentId ? chapterById(parentId) : null;
+      if(!bookById(bookId) || (parentId && (!parent || parent.bookId !== bookId)) || (targetId && subtree.includes(targetId))) return;
       const list = chaptersOf(bookId, parentId).filter(c => c.id !== srcId);
       let to = targetId ? list.findIndex(c => c.id === targetId) : list.length;
       if(to < 0) to = list.length;
       if(t.after && targetId) to++;
+      ch.bookId = bookId;
+      ch.parentId = parentId;
+      const now = Date.now();
+      state.chapters.filter(x => subtree.includes(x.id)).forEach(x => { x.bookId = bookId; x.updatedAt = now; });
+      state.pages.filter(p => subtree.includes(p.chapterId)).forEach(p => { p.bookId = bookId; p.updatedAt = now; });
       list.splice(to,0,ch);
       list.forEach((c,i) => c.order = (i+1)*10);
       done = true;
@@ -5856,7 +5878,10 @@ Object.assign(ACTIONS, {
   },
   'page-color': el => {
     const p = activePage(); if(!p) return;
-    p.bg = Object.assign({}, p.bg, {color: el.dataset.color});
+    const color = /^#[0-9a-f]{6}$/i.test(el.dataset.color || '') ? el.dataset.color : null;
+    if(!color) return;
+    p.bg = Object.assign({}, p.bg, {color});
+    delete p.bg.assetId;
     touch(p); afterChange(); if(typeof applyPageBg === 'function') applyPageBg();
     renderPanel();
   }
